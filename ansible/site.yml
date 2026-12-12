@@ -1,0 +1,157 @@
+---
+- name: Manage the restored Memos Compose stand
+  hosts: stand
+  become: true
+  vars:
+    stand_dir: /home/ubuntu/stand
+    proxy_read_timeout: 15s
+  tasks:
+    - name: Install Docker, Compose and firewall
+      ansible.builtin.apt:
+        name: [docker.io, docker-compose-v2, ufw]
+        cache_valid_time: 3600
+      tags: [bootstrap]
+
+    - name: Enable Docker
+      ansible.builtin.systemd:
+        name: docker
+        enabled: true
+        state: started
+      tags: [bootstrap]
+
+    - name: Authorize SSH before enabling the firewall
+      ansible.builtin.command: ufw allow 22/tcp
+      environment: {LC_ALL: C}
+      register: ssh_rule
+      changed_when: "'Skipping' not in ssh_rule.stdout"
+      tags: [bootstrap]
+
+    - name: Check firewall state
+      ansible.builtin.command: ufw status
+      environment: {LC_ALL: C}
+      register: firewall
+      check_mode: false
+      changed_when: false
+      tags: [bootstrap]
+
+    - name: Enable firewall
+      ansible.builtin.command: ufw --force enable
+      when: "'Status: active' not in firewall.stdout"
+      tags: [bootstrap]
+
+    - name: Restore the exported Compose stand once
+      tags: [never, restore]
+      block:
+        - name: Install the restore script
+          ansible.builtin.copy:
+            src: restore-stand
+            dest: /usr/local/sbin/course-restore-stand
+            mode: '0755'
+
+        - name: Verify the backup and restore PostgreSQL and Memos
+          ansible.builtin.command: /usr/local/sbin/course-restore-stand
+          args:
+            creates: "{{ stand_dir }}/.course-restored"
+          register: restored
+
+        - name: Print checksums, backup label and Docker status
+          ansible.builtin.debug:
+            var: restored.stdout_lines
+
+    - name: Create the automation account
+      ansible.builtin.user:
+        name: automation
+        shell: /bin/bash
+        password_lock: true
+      tags: [access]
+
+    - name: Create the automation SSH directory
+      ansible.builtin.file:
+        path: /home/automation/.ssh
+        state: directory
+        owner: automation
+        group: automation
+        mode: '0700'
+      tags: [access]
+
+    - name: Install the automation public key
+      ansible.builtin.copy:
+        content: "{{ lookup('file', ssh_public_key_file) }}\n"
+        dest: /home/automation/.ssh/authorized_keys
+        owner: automation
+        group: automation
+        mode: '0600'
+      tags: [access]
+
+    - name: Allow the automation account to administer this lab host
+      ansible.builtin.copy:
+        content: "automation ALL=(ALL) NOPASSWD: ALL\n"
+        dest: /etc/sudoers.d/90-course-automation
+        mode: '0440'
+        validate: /usr/sbin/visudo -cf %s
+      tags: [access]
+
+    - name: Install validated proxy configuration
+      tags: [proxy]
+      block:
+        - name: Install Nginx validator
+          ansible.builtin.copy:
+            src: validate-nginx
+            dest: "{{ stand_dir }}/validate-nginx"
+            mode: '0755'
+
+        - name: Validate and apply Nginx configuration
+          ansible.builtin.template:
+            src: app.conf.j2
+            dest: "{{ stand_dir }}/nginx/app.conf"
+            mode: '0644'
+            validate: "{{ stand_dir }}/validate-nginx %s"
+          notify: Reload nginx
+
+    - name: Require keys for SSH and prohibit root login
+      ansible.builtin.copy:
+        content: "PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n"
+        dest: /etc/ssh/sshd_config.d/00-course-auth.conf
+        mode: '0644'
+        validate: /usr/sbin/sshd -t -f %s
+      notify: Reload ssh
+      tags: [access]
+
+    - name: Protect application database credentials
+      ansible.builtin.file:
+        path: "{{ stand_dir }}/container.env"
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Install backup service and timer
+      ansible.builtin.template:
+        src: "{{ item }}.j2"
+        dest: "/etc/systemd/system/{{ item }}"
+        mode: '0644'
+      loop: [course-pgbackup.service, course-pgbackup.timer]
+      register: backup_units
+
+    - name: Enable the daily backup timer
+      ansible.builtin.systemd:
+        name: course-pgbackup.timer
+        daemon_reload: "{{ backup_units.changed }}"
+        enabled: true
+        state: started
+
+  handlers:
+    - name: Reload nginx
+      ansible.builtin.command:
+        cmd: docker compose exec -T proxy nginx -s reload
+        chdir: "{{ stand_dir }}"
+
+    - name: Reload ssh
+      ansible.builtin.command: /usr/sbin/sshd -t
+      notify: Apply ssh reload
+
+    - name: Apply ssh reload
+      ansible.builtin.systemd:
+        name: ssh
+        state: reloaded

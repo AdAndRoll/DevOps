@@ -1,0 +1,21 @@
+server {
+    listen 80;
+    server_name app.lab;
+    return 301 https://app.lab$request_uri;
+}
+
+server {
+    listen 443 ssl;
+    server_name app.lab;
+    ssl_certificate /etc/nginx/tls/app.crt;
+    ssl_certificate_key /etc/nginx/tls/app.key;
+
+    location / {
+        proxy_pass http://blue:5230;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_connect_timeout 2s;
+        {{ proxy_timeout_directive | default('proxy_read_timeout') }} {{ proxy_read_timeout }};
+        add_header X-Course-Backend blue always;
+    }
+}

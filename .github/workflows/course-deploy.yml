@@ -1,0 +1,67 @@
+name: Course Helm deployment
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Deployment task
+        required: true
+        type: choice
+        options: [deploy-v1, deploy-v2, break-readiness, rollback-v1]
+      revision:
+        description: Known-good Helm revision for rollback
+        default: '1'
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: course-k3s-team
+  cancel-in-progress: false
+jobs:
+  deploy:
+    if: github.repository == 'AdAndRoll/DevOps' && github.ref == 'refs/heads/course-release'
+    runs-on: [self-hosted, linux, x64, course-k3s]
+    timeout-minutes: 10
+    env:
+      KUBECONFIG: /home/course-ci/.kube/config
+      APP_CA: /home/course-ci/app-ca.crt
+      MODE: ${{ inputs.mode }}
+      GOOD: ${{ inputs.revision }}
+      V1: ghcr.io/adandroll/devops/memos@sha256:abeedcb570d17cb30af467e01432d35a6e05222eb08ed2bb09dba337782b1970
+      V2: ghcr.io/adandroll/devops/memos@sha256:781aa4bb814695aaad1bb434f90e3934a463853bbfade4a0f4ae5fbc6bd4119e
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Verify namespace permissions and render Helm chart
+        run: |
+          set -euo pipefail
+          kubectl auth whoami
+          kubectl auth can-i patch deployments -n team | grep -x yes
+          (kubectl auth can-i get secrets -n default || true) | grep -x no
+          (kubectl auth can-i update clusterroles || true) | grep -x no
+          helm lint ./chart --set-string "image=$V1"
+          helm template app ./chart -n team --set-string "image=$V1" > /tmp/course-rendered.yaml
+      - name: Run Helm deployment or rollback
+        run: |
+          set -euo pipefail
+          case "$MODE" in
+            deploy-v1) helm upgrade --install app ./chart -n team --set-string "image=$V1" --wait --timeout 5m ;;
+            deploy-v2) helm upgrade --install app ./chart -n team --set-string "image=$V2" --wait --timeout 5m ;;
+            break-readiness)
+              rc=0
+              helm upgrade app ./chart -n team --set-string "image=$V2" --set readyPort=1 --wait --timeout 1m || rc=$?
+              kubectl -n team get events --field-selector reason=Unhealthy
+              helm history app -n team
+              test "$rc" -ne 0
+              exit "$rc"
+              ;;
+            rollback-v1)
+              [[ "$GOOD" =~ ^[1-9][0-9]*$ ]]
+              helm rollback app "$GOOD" -n team --wait --timeout 5m
+              ;;
+            *) exit 2 ;;
+          esac
+          helm history app -n team
+          kubectl -n team get pods -l app=app -o custom-columns=NAME:.metadata.name,READY:.status.containerStatuses[0].ready,IMAGE:.spec.containers[0].image
+          curl --noproxy '*' -fsS --retry 5 --retry-all-errors --max-time 5 \
+            --cacert "$APP_CA" --resolve 'app.lab:443:127.0.0.1' https://app.lab/healthz

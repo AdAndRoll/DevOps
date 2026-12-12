@@ -1,0 +1,5 @@
+apiVersion: v2
+name: course-app
+version: 0.1.0
+appVersion: '26.11.0'
+type: application
