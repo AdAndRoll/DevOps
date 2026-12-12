@@ -1,0 +1,6 @@
+apiVersion: 1
+providers:
+  - name: Course monitoring
+    type: file
+    options:
+      path: /course-dashboards

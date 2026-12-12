@@ -1,0 +1,6 @@
+.env
+prom/token*
+prom/prometheus.yml
+prom/kubelet-ca.crt
+blackbox/ca.crt
+notifications.log

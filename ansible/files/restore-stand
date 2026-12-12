@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+source_dir=/home/ubuntu/rebuild
+stand_dir=/home/ubuntu/stand
+expected_label=$(cat "$source_dir/label")
+[[ $expected_label =~ ^[0-9]{8}-[0-9]{6}F$ ]]
+(cd "$source_dir" && sha256sum -c SHA256SUMS)
+printf 'Restore backup: %s\n' "$expected_label"
+install -d -m 755 "$stand_dir"
+test -z "$(ls -A "$stand_dir")"
+tar -xzf "$source_dir/stand.tgz" -C "$stand_dir"
+cd "$stand_dir"
+chmod 600 .env container.env
+
+docker load -i "$source_dir/postgres-18-linux-amd64.tar"
+docker compose config -q
+docker compose build db
+docker compose pull blue proxy
+
+docker compose run --rm --no-deps -T --user root --entrypoint sh \
+    -v "$source_dir/repo.tgz:/tmp/repo.tgz:ro" db -ec '
+        test -z "$(ls -A "$PGDATA" 2>/dev/null)"
+        test -z "$(ls -A /var/lib/pgbackrest)"
+        install -d -m 700 -o postgres -g postgres "$PGDATA"
+        tar -xzf /tmp/repo.tgz -C /var/lib/pgbackrest
+        chown -R postgres:postgres /var/lib/pgbackrest'
+docker compose run --rm --no-deps -T -u postgres db pgbackrest \
+    --log-level-console=info --set="$expected_label" --type=immediate --target-action=promote restore
+docker compose up -d --no-build --pull never --wait --wait-timeout 120 db
+docker compose up -d --no-build --pull never --wait --wait-timeout 120 blue proxy
+docker compose exec -T proxy nginx -t
+docker compose ps
+printf '%s\n' "$expected_label" > .course-restored

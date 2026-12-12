@@ -1,0 +1,6 @@
+image: ''
+host: app.lab
+port: 5230
+readyPort: 5230
+readyPath: /healthz
+replicas: 2

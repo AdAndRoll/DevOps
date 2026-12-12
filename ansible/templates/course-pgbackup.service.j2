@@ -1,0 +1,8 @@
+[Unit]
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory={{ stand_dir }}
+ExecStart=/usr/bin/docker compose exec -T -u postgres db pgbackrest --type=full backup

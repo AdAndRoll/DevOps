@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+cd /home/ubuntu/stand
+exec docker compose run --rm --no-deps -T \
+    -v "$1:/etc/nginx/conf.d/app.conf:ro" proxy nginx -t

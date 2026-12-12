@@ -1,0 +1,6 @@
+groups:
+  - name: course
+    rules:
+      - alert: AppUnavailable
+        expr: probe_success{job="blackbox",app="memos"} == 0
+        for: 1m

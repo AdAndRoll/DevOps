@@ -1,0 +1,20 @@
+local.file_match "course" {
+  path_targets = [{
+    "__path__" = "/var/log/pods/team_app-*/app/*.log",
+    "app" = "memos",
+  }]
+}
+
+loki.source.file "course" {
+  targets = local.file_match.course.targets
+  forward_to = [loki.process.course.receiver]
+}
+
+loki.process "course" {
+  stage.cri {}
+  forward_to = [loki.write.course.receiver]
+}
+
+loki.write "course" {
+  endpoint { url = "http://127.0.0.1:13100/loki/api/v1/push" }
+}

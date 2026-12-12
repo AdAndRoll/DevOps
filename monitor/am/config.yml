@@ -1,0 +1,9 @@
+route:
+  receiver: course
+  group_wait: 1s
+  group_interval: 5s
+receivers:
+  - name: course
+    webhook_configs:
+      - url: http://127.0.0.1:19195/
+        send_resolved: true
