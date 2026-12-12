@@ -1,0 +1,13 @@
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: course-prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:19190
+    isDefault: true
+  - name: Loki
+    uid: course-loki
+    type: loki
+    access: proxy
+    url: http://127.0.0.1:13100

@@ -1,0 +1,15 @@
+[Unit]
+Description=Course Alertmanager webhook receiver
+After=network.target
+
+[Service]
+User=ivan
+WorkingDirectory=/home/ivan/monitor
+ExecStart=/usr/bin/python3 /home/ivan/monitor/receiver.py
+StandardOutput=append:/home/ivan/monitor/notifications.log
+StandardError=journal
+Restart=on-failure
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

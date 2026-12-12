@@ -1,0 +1,12 @@
+modules:
+  https_ready:
+    prober: http
+    timeout: 3s
+    http:
+      preferred_ip_protocol: ip4
+      valid_status_codes: [200]
+      follow_redirects: false
+      fail_if_not_ssl: true
+      fail_if_body_not_matches_regexp: ['Service ready']
+      tls_config:
+        ca_file: /config/ca.crt
