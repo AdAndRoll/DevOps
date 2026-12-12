@@ -21,7 +21,8 @@ jobs:
         run: pnpm test
   build-image:
     name: Build and publish Memos
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'build: publish Memos ')
+    if: >-
+      github.event_name == 'push' && startsWith(github.event.head_commit.message, 'build: publish Memos ')
     needs: test
     runs-on: ubuntu-24.04
     permissions:
