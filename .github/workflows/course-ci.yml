@@ -5,22 +5,35 @@ on:
     branches: [course-release]
 permissions:
   contents: read
+env:
+  PLATFORM: linux/amd64
 jobs:
-  test:
-    name: Frontend unit tests
+  check-secrets:
     runs-on: ubuntu-24.04
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-      - name: Set up Node.js and dependencies
-        uses: ./.github/actions/setup-web
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Scan commit history with Gitleaks
+        run: |
+          set -euo pipefail
+          docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.0 \
+            git --redact --exit-code 42 --log-opts=HEAD /repo
+  test:
+    name: Frontend unit tests
+    needs: check-secrets
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-web
       - name: Run frontend unit tests
+        working-directory: web
         env:
           LC_ALL: C.UTF-8
-        working-directory: web
         run: pnpm test
   build-image:
-    name: Build and publish Memos
+    name: Build and publish Memos candidate
     if: >-
       github.event_name == 'push' && startsWith(github.event.head_commit.message, 'build: publish Memos ')
     needs: test
@@ -28,36 +41,89 @@ jobs:
     permissions:
       contents: read
       packages: write
+    outputs:
+      ref: ${{ steps.build.outputs.ref }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
       - name: Build and publish image
+        id: build
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          version=$(cat course-version)
-          case "$version" in v1|v2) ;; *) exit 1 ;; esac
           image="ghcr.io/${GITHUB_REPOSITORY,,}/memos"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          unset GHCR_TOKEN
-          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+          docker buildx build --platform "$PLATFORM" --provenance=false --sbom=false \
             --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
             --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
-            --label "org.opencontainers.image.version=${version}" \
-            --tag "$image:$GITHUB_SHA" --tag "$image:$version" \
-            --metadata-file build.json --push .
+            --tag "$image:$GITHUB_SHA" --metadata-file build.json --push .
           digest=$(jq -er '."containerimage.digest"' build.json)
-          for tag in "$version" "$GITHUB_SHA"; do
-            remote_digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest}}' | jq -er '.digest')
-            test "$remote_digest" = "$digest"
-          done
-          printf 'SHA=%s\nVERSION=%s\nREF=%s@%s\n' "$GITHUB_SHA" "$version" "$image" "$digest" | tee build.env
-          cat build.env >> "$GITHUB_STEP_SUMMARY"
-      - name: Save release metadata
-        uses: actions/upload-artifact@v4
+          remote=$(docker buildx imagetools inspect "$image:$GITHUB_SHA" --format '{{json .Manifest}}' | jq -er '.digest')
+          test "$remote" = "$digest"
+          ref="$image@$digest"
+          printf 'ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+          printf 'SHA=%s\nREF=%s\nPLATFORM=%s\n' "$GITHUB_SHA" "$ref" "$PLATFORM" | tee build.env >> "$GITHUB_STEP_SUMMARY"
+          cat build.env
+      - uses: actions/upload-artifact@v4
         with:
           name: release-metadata
           path: |
             build.env
             build.json
+  check-release:
+    needs: build-image
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Trivy
+        run: |
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/aquasecurity/trivy/releases/download/v0.69.3/trivy_0.69.3_Linux-64bit.tar.gz |
+            tar xz -C "$RUNNER_TEMP" trivy
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+      - name: Scan dependencies and published image
+        env:
+          REF: ${{ needs.build-image.outputs.ref }}
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        run: bash ci/scan-release.sh
+      - name: Record Trivy and database metadata
+        if: always()
+        run: trivy version
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: release-scan
+          path: |
+            dependencies.json
+            image.json
+            sbom.cdx.json
+  deploy:
+    needs: [build-image, check-release]
+    if: github.repository == 'AdAndRoll/DevOps' && github.ref == 'refs/heads/course-release'
+    runs-on: [self-hosted, linux, x64, course-k3s]
+    concurrency:
+      group: course-k3s-team
+      cancel-in-progress: false
+    timeout-minutes: 10
+    env:
+      REF: ${{ needs.build-image.outputs.ref }}
+      KUBECONFIG: /home/course-ci/.kube/config
+      APP_CA: /home/course-ci/app-ca.crt
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Deploy checked digest
+        run: |
+          set -euo pipefail
+          [[ $REF =~ ^ghcr\.io/adandroll/devops/memos@sha256:[0-9a-f]{64}$ ]]
+          helm lint ./chart --set-string "image=$REF"
+          helm upgrade --install app ./chart -n team --set-string "image=$REF" --atomic --timeout 5m
+          kubectl -n team rollout status deployment/app --timeout=60s
+          test "$(kubectl -n team get deployment/app -o jsonpath='{.spec.template.spec.containers[0].image}')" = "$REF"
+          curl --noproxy '*' -fsS --retry 5 --retry-all-errors --max-time 5 \
+            --cacert "$APP_CA" --resolve 'app.lab:443:127.0.0.1' https://app.lab/healthz
