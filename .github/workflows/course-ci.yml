@@ -21,7 +21,7 @@ jobs:
           docker run --rm -v "$PWD:/repo:ro" ghcr.io/gitleaks/gitleaks:v8.30.0 \
             git --redact --exit-code 42 --log-opts=HEAD /repo
   test:
-    name: Frontend unit tests
+    name: Frontend and server unit tests
     needs: check-secrets
     runs-on: ubuntu-24.04
     steps:
@@ -32,6 +32,12 @@ jobs:
         env:
           LC_ALL: C.UTF-8
         run: pnpm test
+      - name: Set up Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: go.mod
+      - name: Test server authentication package
+        run: go test -p 2 ./server/auth
   build-image:
     name: Build and publish Memos candidate
     if: >-
