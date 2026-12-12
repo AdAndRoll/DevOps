@@ -19,3 +19,43 @@ jobs:
           LC_ALL: C.UTF-8
         working-directory: web
         run: pnpm test
+  build-image:
+    name: Build and publish Memos
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Build and publish image
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          version=$(cat course-version)
+          case "$version" in v1|v2) ;; *) exit 1 ;; esac
+          image="ghcr.io/${GITHUB_REPOSITORY,,}/memos"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          unset GHCR_TOKEN
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --label "org.opencontainers.image.source=${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --label "org.opencontainers.image.revision=${GITHUB_SHA}" \
+            --label "org.opencontainers.image.version=${version}" \
+            --tag "$image:$GITHUB_SHA" --tag "$image:$version" \
+            --metadata-file build.json --push .
+          digest=$(jq -er '."containerimage.digest"' build.json)
+          for tag in "$version" "$GITHUB_SHA"; do
+            remote_digest=$(docker buildx imagetools inspect "$image:$tag" --format '{{json .Manifest}}' | jq -er '.digest')
+            test "$remote_digest" = "$digest"
+          done
+          printf 'SHA=%s\nVERSION=%s\nREF=%s@%s\n' "$GITHUB_SHA" "$version" "$image" "$digest" | tee build.env
+          cat build.env >> "$GITHUB_STEP_SUMMARY"
+      - name: Save release metadata
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-metadata
+          path: |
+            build.env
+            build.json
